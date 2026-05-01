@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#
+# Waits for a remote workflow to complete.
+#
+# Example:
+#   ./workflow-wait joinself/test 123
+
+set -e
+
+[[ -z "${2}" ]] && echo "Usage: ./workflow-wait <organisation/project-name> <workflow-id>" && exit 1
+
+repo="${1}"
+wfid="${2}"
+
+for ((i = 0; i < 120; i++)); do
+  echo "Waiting for workflow to complete..."
+  conclusion=$(gh run list -R "${repo}" --json name,conclusion --jq ".[] | select(.name | test(\"${wfid}\")) | .conclusion")
+  [[ "${conclusion}" == "success" ]] && echo "Workflow complete" && break
+  [[ "${conclusion}" == "failure" ]] && echo "Workflow failed" && exit 1
+  [[ "${i}" == "119" ]] && echo "Workflow timeout" && exit 1
+  sleep 15
+done

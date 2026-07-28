@@ -1,0 +1,103 @@
+name: Slack Notification
+description: >
+  Send Slack notifications for snapshots, release candidates, and releases.
+  Requires checkout with sufficient fetch-depth for changelog generation
+  (use fetch-depth: 0 for full history).
+
+inputs:
+  type:
+    description: 'Type of notification: snapshot, rc, or release'
+    required: true
+  tag:
+    description: 'Git tag name (required for rc and release types)'
+    required: false
+  repository:
+    description: 'Repository (owner/name) used for links and the header. Defaults to the current repository.'
+    required: false
+    default: ${{ github.repository }}
+  working-directory:
+    description: 'Directory to run git changelog commands in. Defaults to the workspace root.'
+    required: false
+    default: '.'
+  slack-webhook:
+    description: 'Slack incoming webhook URL'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: notify
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        TYPE: ${{ inputs.type }}
+        TAG: ${{ inputs.tag }}
+        SLACK_WEBHOOK: ${{ inputs.slack-webhook }}
+        GH_REPOSITORY: ${{ inputs.repository }}
+        GH_SHA: ${{ github.sha }}
+        GH_EVENT_BEFORE: ${{ github.event.before }}
+      run: |
+        owner="${GH_REPOSITORY%%/*}"
+        repo="${GH_REPOSITORY#*/}"
+        repo_link="<https://github.com/${owner}/${repo}|${repo}>"
+
+        case "${TYPE}" in
+          snapshot)
+            short_sha="${GH_SHA:0:7}"
+            sha_link="<https://github.com/${owner}/${repo}/commit/${GH_SHA}|${short_sha}>"
+            header="New snapshot: ${repo_link} ${sha_link}"
+
+            if [[ -n "${GH_EVENT_BEFORE}" && "${GH_EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ]]; then
+              changelog=$(git log --format="- %s" "${GH_EVENT_BEFORE}..HEAD" 2>/dev/null || true)
+            fi
+            if [[ -z "${changelog}" ]]; then
+              changelog=$(git log -n 1 --format="- %s" 2>/dev/null || true)
+            fi
+            ;;
+          rc)
+            if [[ -z "${TAG}" ]]; then
+              echo "::error::tag input is required for rc notifications"
+              exit 1
+            fi
+            tag_link="<https://github.com/${owner}/${repo}/releases/tag/${TAG}|${TAG}>"
+            header="New release candidate: ${repo_link} ${tag_link}"
+
+            prev_tag=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+            if [[ -n "${prev_tag}" ]]; then
+              changelog=$(git log --format="- %s" "${prev_tag}..${TAG}" 2>/dev/null || true)
+            fi
+            if [[ -z "${changelog}" ]]; then
+              changelog=$(git log -n 1 --format="- %s" "${TAG}" 2>/dev/null || true)
+            fi
+            ;;
+          release)
+            if [[ -z "${TAG}" ]]; then
+              echo "::error::tag input is required for release notifications"
+              exit 1
+            fi
+            tag_link="<https://github.com/${owner}/${repo}/releases/tag/${TAG}|${TAG}>"
+            header="New release: ${repo_link} ${tag_link}"
+
+            prev_tag=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+            if [[ -n "${prev_tag}" ]]; then
+              changelog=$(git log --format="- %s" "${prev_tag}..${TAG}" 2>/dev/null || true)
+            fi
+            if [[ -z "${changelog}" ]]; then
+              changelog=$(git log -n 1 --format="- %s" "${TAG}" 2>/dev/null || true)
+            fi
+            ;;
+          *)
+            echo "::error::Invalid notification type '${TYPE}'. Must be snapshot, rc, or release."
+            exit 1
+            ;;
+        esac
+
+        if [[ -n "${changelog}" ]]; then
+          printf -v message '%s\n\n%s' "${header}" "${changelog}"
+        else
+          message="${header}"
+        fi
+
+        payload=$(jq -n --arg text "$message" '{text: $text}')
+
+        curl -sf -X POST -H 'Content-Type: application/json' -d "${payload}" "${SLACK_WEBHOOK}"
